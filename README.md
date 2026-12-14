@@ -69,8 +69,8 @@ Suggested portfolio description:
 > metadata result cards, and copyable reports. Built with Swift and AppKit, with
 > tests for integer, floating-point, extensible, and malformed WAV files.
 
-This project was built with AI assistance. Review and understand the source before
-describing your own contribution. Nothing has been uploaded to GitHub.
+Developed with AI assistance. The source, test suite, and bundled component credits
+are included for review and continued development.
 
 ## Development only
 
@@ -106,7 +106,6 @@ The compiled app also has a diagnostic reader mode used by the tests:
 - Desktop automation was unavailable. An in-process UI check stopped during macOS
   application registration, before creating the app window. The visible window,
   file-picker interaction, and physical drag gesture still need a manual check.
-- Chrome was not installed or modified, and browser access is not used by this app.
 
 ## Possible next features
 
