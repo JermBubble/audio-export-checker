@@ -1,4 +1,14 @@
-# Audio Export Checker for Mac — 1.2
+# Audio Export Checker for Mac — 1.2.1
+
+**Built by [JermBubble](https://github.com/JermBubble)**
+
+**[Download v1.2.1 for Mac](https://github.com/JermBubble/audio-export-checker/releases/download/v1.2.1/Audio-Export-Checker-Mac-v1.2.1.zip)** · [All builds](https://github.com/JermBubble/audio-export-checker/releases)
+
+Version 1.2.1 adds the JermBubble credit inside the app. Audio measurement behavior
+is unchanged from v1.2.
+
+Also try **[Blind Mix A/B](https://github.com/JermBubble/blind-mix-ab)** for
+loudness-matched listening comparisons with synchronized playback and blind labels.
 
 A standalone Mac app for inspecting WAV and MP3 exports and measuring full-file
 integrated loudness (LUFS) and maximum true peak (dBTP).
@@ -7,7 +17,7 @@ integrated loudness (LUFS) and maximum true peak (dBTP).
 
 ## Open and use
 
-1. Download and unzip the Mac app from [Releases](https://github.com/JermBubble/audio-export-checker/releases/tag/v1.2). If an earlier checker is open, quit it, then open **Audio Export Checker.app**.
+1. If the earlier checker is open, quit it and reopen **Audio Export Checker.app**.
 2. Drag one WAV or MP3 file from Finder into the dashed area, or click **Choose Audio…**.
 3. Wait for the full-file scan to finish. A progress bar shows the scan, and
    **Cancel scan** stops it. Dropping another file cancels the previous scan.
@@ -106,8 +116,8 @@ Suggested portfolio description:
 > and copyable reports. Built with Swift/AppKit and bundled open-source DSP and
 > decoding libraries; checked against an independent meter and ITU test vectors.
 
-Developed with AI assistance. The source, test suite, and bundled component credits
-are included for review and continued development.
+This project was built with AI assistance. Review and understand the implementation
+before describing your contribution. Nothing has been uploaded to GitHub.
 
 ## Development only
 
@@ -157,3 +167,4 @@ The compiled app exposes diagnostic modes used by the tests:
 - Both CPU slices compile and the finished bundle's local signature is verified.
 - The updated window/physical drag gesture has not been visually verified in the
   build environment. Earlier app launch was confirmed through Finder.
+- No Chrome installation, profile changes, or browser access are required.
