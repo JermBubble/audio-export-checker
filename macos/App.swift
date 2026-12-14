@@ -143,7 +143,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         waveform.contentTintColor = accent
         waveform.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 28, weight: .medium)
         let heading = stack([label("Audio Export Checker", size: 27, weight: .bold),
-                             label("Check the file you’re actually releasing.", size: 16, color: muted)], spacing: 6)
+                             label("Check the file you’re actually releasing.", size: 16, color: muted),
+                             label("Built by JermBubble", size: 13, weight: .medium, color: accent)], spacing: 6)
         let header = stack([waveform, heading], vertical: false, spacing: 16)
 
         let drop = DropZone(frame: .zero)
