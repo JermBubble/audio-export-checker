@@ -1,4 +1,5 @@
 import Foundation
+import AudioToolbox
 
 struct InspectionError: LocalizedError {
     let message: String
@@ -8,13 +9,13 @@ struct InspectionError: LocalizedError {
 
 struct AudioInfo: Codable {
     let filename: String
-    let duration_seconds: Double
+    var duration_seconds: Double
     let sample_rate_hz: UInt64
     let channels: UInt64
-    let container_bits: UInt64
-    let valid_bits: UInt64
+    let container_bits: UInt64?
+    let valid_bits: UInt64?
     let sample_format: String
-    let frames: UInt64
+    var frames: UInt64
     let file_size_bytes: UInt64
 
     var durationLabel: String {
@@ -23,7 +24,7 @@ struct AudioInfo: Codable {
                       (milliseconds / 1000) % 60, milliseconds % 1000)
     }
     var rateLabel: String { String(format: "%g kHz", Double(sample_rate_hz) / 1000) }
-    var depthLabel: String { "\(valid_bits)-bit" }
+    var depthLabel: String { valid_bits.map { "\($0)-bit" } ?? "Lossy" }
     var channelLabel: String {
         switch channels {
         case 1: return "Mono"
@@ -33,7 +34,10 @@ struct AudioInfo: Codable {
     }
     var sizeLabel: String { String(format: "%.2f MiB", Double(file_size_bytes) / 1048576) }
     var report: String {
-        let depth = valid_bits == container_bits ? "\(container_bits)-bit" : "\(valid_bits) valid bits in a \(container_bits)-bit container"
+        let depth: String
+        if let valid = valid_bits, let bits = container_bits {
+            depth = valid == bits ? "\(bits)-bit" : "\(valid) valid bits in a \(bits)-bit container"
+        } else { depth = "Not applicable (lossy encoding)" }
         return """
         \(filename)
 
@@ -44,13 +48,14 @@ struct AudioInfo: Codable {
         Encoding: \(sample_format)
         File size: \(sizeLabel)
 
-        File details only. Audio quality and loudness have not been measured.
+        File format details.
         """
     }
 }
 
 enum AudioInspector {
     static func inspect(_ url: URL) throws -> AudioInfo {
+        if url.pathExtension.lowercased() == "mp3" { return try inspectMP3(url) }
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), !isDirectory.boolValue else {
             throw InspectionError("Choose a WAV file rather than a folder or a missing file.")
@@ -136,5 +141,20 @@ enum AudioInspector {
                          sample_rate_hz: sampleRate, channels: channels, container_bits: bits, valid_bits: validBits,
                          sample_format: tag == 1 ? "PCM integer" : "IEEE floating point", frames: frames,
                          file_size_bytes: fileSize)
+    }
+
+    private static func inspectMP3(_ url: URL) throws -> AudioInfo {
+        let audio = try AudioDecoder(url)
+        guard audio.sourceFormat.mFormatID == kAudioFormatMPEGLayer3 else {
+            throw InspectionError("This file does not contain MP3 audio. Choose a WAV or MP3 export.")
+        }
+        let rate = audio.sampleRate
+        guard rate > 0 else { throw InspectionError("The MP3 sample rate is invalid.") }
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        let size = (attributes[.size] as? NSNumber)?.uint64Value ?? 0
+        return AudioInfo(filename: url.lastPathComponent, duration_seconds: Double(audio.estimatedFrames) / rate,
+                         sample_rate_hz: UInt64(rate.rounded()), channels: UInt64(audio.channelCount),
+                         container_bits: nil, valid_bits: nil, sample_format: "MP3 (lossy)",
+                         frames: UInt64(audio.estimatedFrames), file_size_bytes: size)
     }
 }

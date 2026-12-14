@@ -1,6 +1,8 @@
 import AppKit
 import UniformTypeIdentifiers
 
+final class FlippedDocumentView: NSView { override var isFlipped: Bool { true } }
+
 private let background = NSColor(calibratedRed: 0.065, green: 0.075, blue: 0.10, alpha: 1)
 private let surface = NSColor(calibratedRed: 0.105, green: 0.12, blue: 0.155, alpha: 1)
 private let muted = NSColor(calibratedRed: 0.64, green: 0.68, blue: 0.76, alpha: 1)
@@ -30,8 +32,8 @@ final class DropZone: NSView {
         registerForDraggedTypes([.fileURL])
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
-        setAccessibilityLabel("WAV file drop area")
-        setAccessibilityHelp("Drop one WAV file here or use Choose WAV.")
+        setAccessibilityLabel("Audio file drop area")
+        setAccessibilityHelp("Drop one WAV or MP3 file here or use Choose Audio.")
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func draw(_ dirtyRect: NSRect) {
@@ -68,21 +70,23 @@ final class DropZone: NSView {
 final class MetricCard: NSView {
     let value = label("—", size: 28, weight: .semibold)
     let detail = label("", size: 13, color: muted)
-    init(_ title: String, placeholder: String) {
+    init(_ title: String, placeholder: String, compact: Bool = false) {
         super.init(frame: .zero)
         wantsLayer = true
         layer?.backgroundColor = surface.cgColor
         layer?.cornerRadius = 12
         let content = stack([label(title, size: 14, color: muted), value, detail], spacing: 5)
         detail.stringValue = placeholder
+        if compact { value.font = .systemFont(ofSize: 22, weight: .semibold) }
+        let padding: CGFloat = compact ? 10 : 15
         content.translatesAutoresizingMaskIntoConstraints = false
         addSubview(content)
         NSLayoutConstraint.activate([
             content.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
             content.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -18),
-            content.topAnchor.constraint(equalTo: topAnchor, constant: 15),
-            content.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -15),
-            heightAnchor.constraint(equalToConstant: 112)
+            content.topAnchor.constraint(equalTo: topAnchor, constant: padding),
+            content.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -padding),
+            heightAnchor.constraint(equalToConstant: compact ? 96 : 112)
         ])
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -90,14 +94,21 @@ final class MetricCard: NSView {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var window: NSWindow!
-    let duration = MetricCard("Duration", placeholder: "Minutes, seconds")
-    let sampleRate = MetricCard("Sample rate", placeholder: "Sample frames per second")
-    let bitDepth = MetricCard("Bit depth", placeholder: "Resolution per sample")
-    let channels = MetricCard("Channels", placeholder: "Mono, stereo, or multichannel")
+    let integrated = MetricCard("Integrated loudness", placeholder: "LUFS · full-file gated loudness")
+    let truePeak = MetricCard("True peak", placeholder: "dBTP · full-file maximum")
+    let duration = MetricCard("Duration", placeholder: "Minutes, seconds", compact: true)
+    let sampleRate = MetricCard("Sample rate", placeholder: "Sample frames per second", compact: true)
+    let bitDepth = MetricCard("Bit depth", placeholder: "Resolution per sample", compact: true)
+    let channels = MetricCard("Channels", placeholder: "Mono, stereo, or multichannel", compact: true)
     let filename = label("Your export details will appear here", size: 16, weight: .medium)
-    let fileDetails = label("Choose one WAV file to get started.", size: 14, color: muted)
-    let status = label("Format details only. Loudness is not measured.", size: 14, color: muted)
+    let fileDetails = label("Choose one WAV or MP3 file to get started.", size: 14, color: muted)
+    let status = label("Full-file loudness and true peak for mono and stereo exports.", size: 14, color: muted)
     let copyButton = NSButton(title: "Copy report", target: nil, action: nil)
+    let cancelButton = NSButton(title: "Cancel scan", target: nil, action: nil)
+    let progressBar = NSProgressIndicator()
+    let analysisQueue = DispatchQueue(label: "local.audioexportchecker.analysis", qos: .userInitiated)
+    var currentJob: AnalysisJob?
+    var lastAnalysis: AudioAnalysis?
     var lastInfo: AudioInfo?
     var generation = 0
     var pendingFiles: [URL] = []
@@ -111,23 +122,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 740, height: 820),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = "Audio Export Checker"
-        window.minSize = NSSize(width: 640, height: 848)
+        window.minSize = NSSize(width: 640, height: 680)
         window.backgroundColor = background
         window.isReleasedWhenClosed = false
-        let root = NSView()
-        window.contentView = root
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.drawsBackground = false
+        window.contentView = scroll
+        let root = FlippedDocumentView()
+        root.translatesAutoresizingMaskIntoConstraints = false
+        scroll.documentView = root
+        NSLayoutConstraint.activate([
+            root.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
+            root.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
+            root.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor)
+        ])
 
         let waveform = NSImageView(image: NSImage(systemSymbolName: "waveform", accessibilityDescription: "Audio Export Checker")!)
         waveform.contentTintColor = accent
         waveform.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 28, weight: .medium)
         let heading = stack([label("Audio Export Checker", size: 27, weight: .bold),
-                             label("A quick look at the details behind your export.", size: 16, color: muted)], spacing: 6)
+                             label("Check the file you’re actually releasing.", size: 16, color: muted)], spacing: 6)
         let header = stack([waveform, heading], vertical: false, spacing: 16)
 
         let drop = DropZone(frame: .zero)
         dropZone = drop
         drop.onFiles = { [weak self] in self?.accept($0) }
-        let choose = NSButton(title: "Choose WAV…", target: self, action: #selector(chooseFile))
+        let choose = NSButton(title: "Choose Audio…", target: self, action: #selector(chooseFile))
         choose.bezelStyle = .rounded
         choose.controlSize = .large
         choose.bezelColor = accent
@@ -137,13 +159,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         demo.bezelStyle = .rounded
         demo.controlSize = .large
         let actions = stack([choose, demo], vertical: false, spacing: 12)
-        let dropTitle = label("Drop a WAV file here", size: 22, weight: .semibold)
-        let dropContent = stack([dropTitle, label("Read its format. Keep your audio untouched.", size: 15, color: muted), actions], spacing: 14)
+        let dropTitle = label("Drop a WAV or MP3 here", size: 22, weight: .semibold)
+        let dropContent = stack([dropTitle, label("Measure the whole file. Keep your audio untouched.", size: 15, color: muted), actions], spacing: 10)
         dropContent.alignment = .centerX
         dropContent.translatesAutoresizingMaskIntoConstraints = false
         drop.addSubview(dropContent)
         NSLayoutConstraint.activate([
-            drop.heightAnchor.constraint(equalToConstant: 170),
+            drop.heightAnchor.constraint(equalToConstant: 144),
             dropContent.centerXAnchor.constraint(equalTo: drop.centerXAnchor),
             dropContent.centerYAnchor.constraint(equalTo: drop.centerYAnchor),
             dropContent.leadingAnchor.constraint(greaterThanOrEqualTo: drop.leadingAnchor, constant: 16),
@@ -154,28 +176,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         filename.maximumNumberOfLines = 1
         fileDetails.lineBreakMode = .byTruncatingMiddle
         let fileHeader = stack([filename, fileDetails], spacing: 6)
+        let loudnessRow = stack([integrated, truePeak], vertical: false, spacing: 12)
         let topRow = stack([duration, sampleRate], vertical: false, spacing: 12)
         let bottomRow = stack([bitDepth, channels], vertical: false, spacing: 12)
         topRow.distribution = .fillEqually
         bottomRow.distribution = .fillEqually
+        loudnessRow.distribution = .fillEqually
         status.maximumNumberOfLines = 3
         status.lineBreakMode = .byWordWrapping
         copyButton.target = self
         copyButton.action = #selector(copyReport)
         copyButton.bezelStyle = .rounded
         copyButton.isEnabled = false
-        let footer = stack([copyButton, label("Files stay on this Mac.", size: 14, color: muted)], vertical: false, spacing: 16)
-        let content = stack([header, drop, fileHeader, topRow, bottomRow, status, footer], spacing: 16)
+        cancelButton.target = self
+        cancelButton.action = #selector(cancelScan)
+        cancelButton.bezelStyle = .rounded
+        cancelButton.isEnabled = false
+        progressBar.isIndeterminate = false
+        progressBar.minValue = 0
+        progressBar.maxValue = 1
+        progressBar.style = .bar
+        progressBar.heightAnchor.constraint(equalToConstant: 10).isActive = true
+        let footer = stack([copyButton, cancelButton, label("Files stay on this Mac.", size: 14, color: muted)], vertical: false, spacing: 16)
+        let content = stack([header, drop, fileHeader, progressBar, loudnessRow, topRow, bottomRow, status, footer], spacing: 14)
         content.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(content)
-        let bottom = content.bottomAnchor.constraint(lessThanOrEqualTo: root.bottomAnchor, constant: -26)
-        bottom.priority = .defaultHigh
+        let bottom = content.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -26)
         NSLayoutConstraint.activate([
             content.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 30),
             content.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -30),
             content.topAnchor.constraint(equalTo: root.topAnchor, constant: 28), bottom
         ])
-        for view in [drop, fileHeader, topRow, bottomRow, status] {
+        for view in [drop, fileHeader, progressBar, loudnessRow, topRow, bottomRow, status] {
             view.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
         }
         window.center()
@@ -194,7 +226,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         appItem.submenu = appMenu
         menu.addItem(appItem)
         let fileMenu = NSMenu(title: "File")
-        let openItem = fileMenu.addItem(withTitle: "Choose WAV…", action: #selector(chooseFile), keyEquivalent: "o")
+        let openItem = fileMenu.addItem(withTitle: "Choose Audio…", action: #selector(chooseFile), keyEquivalent: "o")
         openItem.target = self
         let fileItem = NSMenuItem(title: "File", action: nil, keyEquivalent: "")
         fileItem.submenu = fileMenu
@@ -204,8 +236,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func chooseFile() {
         let panel = NSOpenPanel()
-        panel.title = "Choose a WAV export"
-        panel.allowedContentTypes = [.wav]
+        panel.title = "Choose a WAV or MP3 export"
+        panel.allowedContentTypes = [.wav, .mp3]
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
         panel.beginSheetModal(for: window) { [weak self] response in
@@ -215,23 +247,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func tryDemo() {
         if let demo = Bundle.main.url(forResource: "demo_48k_24bit_stereo", withExtension: "wav") { accept([demo]) }
-        else { showError("The bundled demo is missing. Choose a WAV file from your Mac instead.") }
+        else { showError("The bundled demo is missing. Choose a WAV or MP3 file from your Mac instead.") }
     }
 
     func accept(_ files: [URL]) {
+        currentJob?.cancel()
         generation += 1
         let currentGeneration = generation
-        guard files.count == 1, let url = files.first else { showError("Please drop one WAV file at a time."); return }
+        guard files.count == 1, let url = files.first else { showError("Please drop one WAV or MP3 file at a time."); return }
         clearReport()
-        filename.stringValue = "Reading \(url.lastPathComponent)…"
+        let job = AnalysisJob()
+        currentJob = job
+        cancelButton.isEnabled = true
+        progressBar.doubleValue = 0
+        filename.stringValue = "Analyzing \(url.lastPathComponent)…"
         status.textColor = muted
-        status.stringValue = "Checking file details…"
-        DispatchQueue.global(qos: .userInitiated).async {
-            let result = Result { try AudioInspector.inspect(url) }
+        status.stringValue = "Scanning the full file for integrated loudness and true peak…"
+        analysisQueue.async {
+            let result = Result { try LoudnessAnalyzer.analyze(url, job: job) { fraction in
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self, self.generation == currentGeneration else { return }
+                    self.progressBar.doubleValue = fraction
+                    self.status.stringValue = "Scanning the full file… \(Int(fraction * 100))%"
+                }
+            } }
             DispatchQueue.main.async { [weak self] in
                 guard let self = self, self.generation == currentGeneration else { return }
                 switch result {
-                case .success(let info): self.show(info, url: url)
+                case .success(let analysis): self.show(analysis, url: url)
                 case .failure(let error): self.showError(error.localizedDescription)
                 }
             }
@@ -240,18 +283,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func clearReport() {
         lastInfo = nil
+        lastAnalysis = nil
         copyButton.isEnabled = false
+        cancelButton.isEnabled = false
+        progressBar.doubleValue = 0
+        integrated.value.stringValue = "—"; integrated.detail.stringValue = "LUFS · full-file gated loudness"
+        truePeak.value.stringValue = "—"; truePeak.detail.stringValue = "dBTP · full-file maximum"
+        truePeak.value.textColor = .labelColor
         duration.value.stringValue = "—"; duration.detail.stringValue = "Minutes, seconds"
         sampleRate.value.stringValue = "—"; sampleRate.detail.stringValue = "Sample frames per second"
         bitDepth.value.stringValue = "—"; bitDepth.detail.stringValue = "Resolution per sample"
         channels.value.stringValue = "—"; channels.detail.stringValue = "Mono, stereo, or multichannel"
-        fileDetails.stringValue = "Choose one WAV file to inspect."
+        fileDetails.stringValue = "Choose one WAV or MP3 file to inspect."
         filename.toolTip = nil
         fileDetails.toolTip = nil
     }
 
-    func show(_ info: AudioInfo, url: URL) {
+    func show(_ analysis: AudioAnalysis, url: URL) {
+        let info = analysis.audio
         lastInfo = info
+        lastAnalysis = analysis
+        cancelButton.isEnabled = false
+        progressBar.doubleValue = 1
         filename.stringValue = info.filename
         filename.toolTip = url.path
         fileDetails.stringValue = "\(info.sample_format)  ·  \(info.sizeLabel)"
@@ -261,11 +314,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         sampleRate.value.stringValue = info.rateLabel
         sampleRate.detail.stringValue = "\(info.sample_rate_hz) Hz"
         bitDepth.value.stringValue = info.depthLabel
-        bitDepth.detail.stringValue = info.valid_bits == info.container_bits ? info.sample_format : "In a \(info.container_bits)-bit container"
+        if let bits = info.container_bits {
+            bitDepth.detail.stringValue = info.valid_bits == bits ? info.sample_format : "In a \(bits)-bit container"
+        } else { bitDepth.detail.stringValue = "No PCM bit depth" }
         channels.value.stringValue = info.channelLabel
         channels.detail.stringValue = "\(info.channels) audio \(info.channels == 1 ? "channel" : "channels")"
         status.textColor = muted
-        status.stringValue = "Format details only. Loudness is not measured."
+        if let loudness = analysis.loudness {
+            integrated.value.stringValue = loudness.integratedLabel
+            integrated.detail.stringValue = "LUFS · full-file gated loudness"
+            truePeak.value.stringValue = loudness.truePeakLabel
+            truePeak.detail.stringValue = "dBTP · full-file maximum"
+            status.stringValue = loudness.note
+            if let peak = loudness.true_peak_dbtp, peak > 0 {
+                truePeak.value.textColor = .systemOrange
+                status.stringValue = "True peak exceeds 0 dBTP. Review this export for overs. " + loudness.note
+            }
+        } else { status.stringValue = analysis.measurement_error ?? "Loudness measurement was unavailable." }
         copyButton.isEnabled = true
     }
 
@@ -277,9 +342,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func copyReport() {
-        guard let info = lastInfo else { return }
+        guard let analysis = lastAnalysis else { return }
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(info.report, forType: .string)
+        NSPasteboard.general.setString(analysis.report, forType: .string)
+    }
+
+    @objc func cancelScan() {
+        currentJob?.cancel()
+        generation += 1
+        clearReport()
+        filename.stringValue = "Scan cancelled"
+        status.textColor = muted
+        status.stringValue = "Choose another file whenever you’re ready."
     }
 
     func application(_ sender: NSApplication, openFiles filenames: [String]) {
@@ -287,7 +361,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if window == nil { pendingFiles = urls } else { accept(urls) }
         sender.reply(toOpenOrPrint: .success)
     }
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { currentJob?.cancel(); return true }
 }
 
 @main
@@ -297,15 +371,18 @@ struct AudioExportChecker {
             runUITest(demoPath: CommandLine.arguments[2], imagePath: CommandLine.arguments[3])
             return
         }
-        if CommandLine.arguments.count > 1, CommandLine.arguments[1] == "--inspect" {
+        if CommandLine.arguments.count > 1, ["--inspect", "--analyze"].contains(CommandLine.arguments[1]) {
             guard CommandLine.arguments.count == 3 else {
-                fputs("Usage: AudioExportChecker --inspect FILE.wav\n", stderr); exit(2)
+                fputs("Usage: AudioExportChecker --inspect|--analyze FILE.wav|FILE.mp3\n", stderr); exit(2)
             }
             do {
-                let result = try AudioInspector.inspect(URL(fileURLWithPath: CommandLine.arguments[2]))
                 let encoder = JSONEncoder()
                 encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-                print(String(decoding: try encoder.encode(result), as: UTF8.self))
+                let url = URL(fileURLWithPath: CommandLine.arguments[2])
+                let data: Data
+                if CommandLine.arguments[1] == "--analyze" { data = try encoder.encode(LoudnessAnalyzer.analyze(url)) }
+                else { data = try encoder.encode(AudioInspector.inspect(url)) }
+                print(String(decoding: data, as: UTF8.self))
             } catch {
                 fputs("Could not inspect this file: \(error.localizedDescription)\n", stderr); exit(1)
             }
@@ -323,7 +400,7 @@ struct AudioExportChecker {
         delegate.testing = true
         application.delegate = delegate
         delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
-        let root = delegate.window.contentView!
+        let root = (delegate.window.contentView as! NSScrollView).documentView!
         root.layoutSubtreeIfNeeded()
         func check(_ value: Bool, _ message: String) {
             if !value { fputs("UI test failed: \(message)\n", stderr); exit(1) }
